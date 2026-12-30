@@ -2,21 +2,21 @@ version: 0.2
 
 phases:
   install:
+    runtime-versions:
+      java: corretto21
+  pre_build:
     commands:
-      - apt-get update -y
-      - apt-get install -y software-properties-common
-      - add-apt-repository ppa:openjdk-r/ppa
-      - apt-get update -y
-      - apt-get install -y openjdk-8-jdk
-      - apt-get install -y --no-install-recommends ca-certificates-java
-      - apt-get clean
-      - update-ca-certificates -f
-      - apt-get install -y maven
+      - java -version
+      - ./mvnw --version
   build:
     commands:
       - echo Build started on `date`
-      - mvn clean install
+      - ./mvnw -q -pl connection-lookup -am clean install
+      - ./mvnw -q -pl journey-booking -am clean test -Dtest='*,!JourneyRepositoryPostgresCompTest'
+      - ./mvnw -q clean compile
+      - ./mvnw -q install -DskipTests
+      - ./mvnw -q -f integration-test/pom.xml test-compile
 
 cache:
   paths:
-    - '/root/.m2/repository/*'
+    - '/root/.m2/repository/**/*'

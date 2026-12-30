@@ -1,23 +1,46 @@
-
-
 variables:
   DOCKER_HOST: tcp://docker:2375
   DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: ""
   MVN_CLI_OPS: -Dmaven.repo.local=/root/.m2/repository -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=WARN -Dorg.slf4j.simpleLogger.showDateTime=true -Djava.awt.headless=true --batch-mode --errors --show-version
 
 cache:
   paths:
     - /root/.m2/repository
 
-image: openjdk:8-jdk-alpine
+image: maven:3.9.9-eclipse-temurin-21-alpine
 
 services:
-  - docker:dind
-  
+  - name: docker:27.5.1-dind
+    alias: docker
+
 build:
   stage: build
+  before_script:
+    - apk add --no-cache docker-cli
   script:
-    - ./mvnw install -Ddocker.registry=registry.gitlab.com/jeromevdl/test-pyramid -Ddockerfile.username=gitlab-ci-token -Ddockerfile.password=$CI_BUILD_TOKEN $MVN_CLI_OPS
+    - java -version
+    - ./mvnw clean install $MVN_CLI_OPS
+    - docker build --build-arg JAR_FILE=target/connection-lookup-0.0.1-SNAPSHOT-exec.jar --tag localhost:5000/transport/connection-lookup:java21 connection-lookup
+    - docker build --build-arg JAR_FILE=target/journey-booking-0.0.1-SNAPSHOT-exec.jar --tag localhost:5000/transport/journey-booking:java21 journey-booking
+    - docker run -d --name integration-runner maven:3.9.9-eclipse-temurin-21-alpine sh -c 'apk add --no-cache curl >/dev/null && sleep infinity'
+    - docker exec integration-runner mkdir -p /workspace
+    - docker cp pom.xml integration-runner:/workspace/pom.xml
+    - docker cp mvnw integration-runner:/workspace/mvnw
+    - docker cp .mvn integration-runner:/workspace/.mvn
+    - docker cp transport-common integration-runner:/workspace/transport-common
+    - docker cp connection-lookup integration-runner:/workspace/connection-lookup
+    - docker cp journey-booking integration-runner:/workspace/journey-booking
+    - docker cp integration-test integration-runner:/workspace/integration-test
+    - docker run -d --name database --network container:integration-runner -e POSTGRES_USER=bob -e POSTGRES_PASSWORD=marley postgres:10.23-alpine
+    - for i in $(seq 1 60); do docker exec database pg_isready -U bob && break; test "$i" -eq 60 && exit 1; sleep 1; done
+    - docker run -d --name connection-lookup --network container:integration-runner localhost:5000/transport/connection-lookup:java21
+    - for i in $(seq 1 60); do docker exec integration-runner curl --fail --silent 'http://localhost:8080/connections?from=Lausanne&to=Geneve' >/dev/null && break; test "$i" -eq 60 && exit 1; sleep 1; done
+    - docker run -d --name journey-booking --network container:integration-runner -e SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/postgres -e SPRING_DATASOURCE_USERNAME=bob -e SPRING_DATASOURCE_PASSWORD=marley -e CONNECTION_LOOKUP_SERVER=http://localhost:8080/ localhost:5000/transport/journey-booking:java21
+    - for i in $(seq 1 60); do docker exec integration-runner curl --fail --silent http://localhost:8081/journeys >/dev/null && break; test "$i" -eq 60 && exit 1; sleep 1; done
+    - docker exec -w /workspace integration-runner ./mvnw install -DskipTests $MVN_CLI_OPS
+    - docker exec -w /workspace integration-runner ./mvnw -f integration-test/pom.xml verify $MVN_CLI_OPS
+  after_script:
+    - docker rm -f journey-booking connection-lookup database integration-runner 2>/dev/null || true
   only:
     - master
-
